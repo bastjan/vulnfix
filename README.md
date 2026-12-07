@@ -49,8 +49,8 @@ govulncheck -json ./... | vulnfix -o report.md
 
 `vulnfix` parses the `govulncheck -json` output and collects the minimum fixed
 version for each vulnerable module. It then runs `go get <module>@<version>` for
-each affected dependency and follows up with `go mod tidy` to keep the module
-graph clean.
+each affected dependency in dependency-first order based on `go mod graph`, then
+runs `go mod tidy` to keep the module graph clean.
 
 Special pseudo-modules are handled automatically:
 
