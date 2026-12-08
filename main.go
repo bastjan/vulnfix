@@ -11,7 +11,6 @@ import (
 
 	"github.com/hamba/vulnfix/govulncheck"
 	"github.com/hamba/vulnfix/modfix"
-	"github.com/hamba/vulnfix/report"
 )
 
 func main() {
@@ -21,8 +20,12 @@ func main() {
 func realMain() int {
 	dir := flag.String("C", ".", "change to `dir` before running vulnfix")
 	inFile := flag.String("f", "", "read Go vulnerability report from `file`. Use '-' for stdin. If unset the command runs govulncheck")
-	outFile := flag.String("o", "", "write CVE report to `file`")
+	count := flag.Int("c", 10, "maximum number of attempts to apply fixes until no more changes are made. -f sets this to 1")
 	flag.Parse()
+
+	if *inFile != "" {
+		*count = 1
+	}
 	if *inFile == "" && flag.NArg() < 1 {
 		_, _ = fmt.Fprintf(os.Stderr, "vulnfix: want package pattern or -f <file>\n")
 		return 1
@@ -31,63 +34,57 @@ func realMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var fixes map[string]govulncheck.Fix
-	var err error
+	var fixLookup fixLookupFunc
 	if *inFile != "" {
 		var f *os.File
 		if *inFile == "-" {
 			f = os.Stdin
 		} else {
-			f, err = os.Open(*inFile)
+			f, err := os.Open(*inFile)
 			if err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
 				return 7
 			}
 			defer f.Close()
 		}
-		fixes, err = govulncheck.Parse(f)
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
-			return 1
+		fixLookup = func() (map[string]govulncheck.Fix, error) {
+			return govulncheck.Parse(f)
 		}
 	} else {
-		fixes, err = govulncheck.Run(ctx, *dir, flag.Arg(0))
+		fixLookup = func() (map[string]govulncheck.Fix, error) {
+			return govulncheck.Run(ctx, *dir, flag.Arg(0))
+		}
+	}
+
+	for i := range *count {
+		fmt.Fprintf(os.Stderr, "Running %d/%d ...\n", i+1, *count)
+		changes, err := attempt(ctx, *dir, fixLookup)
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
 			return 1
 		}
-	}
-
-	var f *os.File
-	if *outFile != "" && *outFile != "-" {
-		f, err = os.Create(*outFile)
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
-			return 1
+		if !changes {
+			_, _ = fmt.Fprintln(os.Stdout, "vulnfix: no fixable vulnerabilities found")
+			break
 		}
-		defer func() { _ = f.Close() }()
 	}
 
+	return 0
+}
+
+type fixLookupFunc func() (map[string]govulncheck.Fix, error)
+
+func attempt(ctx context.Context, dir string, getFixes fixLookupFunc) (changed bool, err error) {
+	fixes, err := getFixes()
+	if err != nil {
+		return false, err
+	}
 	if len(fixes) == 0 {
-		if f != nil {
-			_, _ = f.WriteString("# Vulnerability Report\n\nNo vulnerabilities found.\n")
-		}
-
-		_, _ = fmt.Fprintln(os.Stdout, "vulnfix: no fixable vulnerabilities found")
-		return 0
+		return false, nil
 	}
-
 	versions := make(map[string]string, len(fixes))
 	for mod, fix := range fixes {
 		versions[mod] = fix.Version
 	}
-	if err = modfix.Apply(ctx, *dir, versions); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
-		return 1
-	}
-
-	if f != nil {
-		report.Write(f, fixes)
-	}
-	return 0
+	return true, modfix.Apply(ctx, dir, versions)
 }
