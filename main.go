@@ -20,16 +20,42 @@ func main() {
 
 func realMain() int {
 	dir := flag.String("C", ".", "change to `dir` before running vulnfix")
+	inFile := flag.String("f", "", "read Go vulnerability report from `file`. Use '-' for stdin. If unset the command runs govulncheck")
 	outFile := flag.String("o", "", "write CVE report to `file`")
 	flag.Parse()
+	if *inFile == "" && flag.NArg() < 1 {
+		_, _ = fmt.Fprintf(os.Stderr, "vulnfix: want package pattern or -f <file>\n")
+		return 1
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fixes, err := govulncheck.Parse(os.Stdin)
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
-		return 1
+	var fixes map[string]govulncheck.Fix
+	var err error
+	if *inFile != "" {
+		var f *os.File
+		if *inFile == "-" {
+			f = os.Stdin
+		} else {
+			f, err = os.Open(*inFile)
+			if err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
+				return 7
+			}
+			defer f.Close()
+		}
+		fixes, err = govulncheck.Parse(f)
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
+			return 1
+		}
+	} else {
+		fixes, err = govulncheck.Run(ctx, *dir, flag.Arg(0))
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "vulnfix: %v\n", err)
+			return 1
+		}
 	}
 
 	var f *os.File
